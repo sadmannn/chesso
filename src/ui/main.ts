@@ -3,6 +3,7 @@ import type { Api as CgApi } from "chessground/api";
 import type * as cg from "chessground/types";
 import { type EngineAdapter } from "../engine/adapter";
 import { NativeWebViewEngine, isNativeWebViewHost } from "../engine/native-bridge";
+import { selectNaturalMove } from "../engine/natural";
 import { WasmWorkerEngine } from "../engine/wasm-bridge";
 import { GameManager } from "../game";
 import {
@@ -14,6 +15,7 @@ import {
   type EngineCapabilities,
   type EngineLoadProgress,
   type EngineSettings,
+  type MoveTone,
   type SearchInfo,
   type SideChoice,
   STANDARD_START_FEN,
@@ -39,6 +41,7 @@ interface SavedPrefs {
   elo: number | "max";
   movetimeMs: number;
   threads?: number;
+  naturalMode: boolean;
 }
 
 function loadPrefs(): SavedPrefs {
@@ -52,9 +55,10 @@ function loadPrefs(): SavedPrefs {
       elo: parsed.elo === "max" || typeof parsed.elo === "number" ? parsed.elo : "max",
       movetimeMs: typeof parsed.movetimeMs === "number" ? parsed.movetimeMs : 800,
       threads: typeof parsed.threads === "number" ? parsed.threads : undefined,
+      naturalMode: typeof parsed.naturalMode === "boolean" ? parsed.naturalMode : false,
     };
   } catch {
-    return { theme: "slate", sound: true, elo: "max", movetimeMs: 800 };
+    return { theme: "slate", sound: true, elo: "max", movetimeMs: 800, naturalMode: false };
   }
 }
 
@@ -88,12 +92,15 @@ class ChessoApp {
   private engineThinking = false;
   private lastSearchInfo: SearchInfo | null = null;
   private searchEpoch = 0;
+  private consecutiveCasualMoves = 0;
+  private lastAiDecision: { tone: MoveTone; tag: string } | null = null;
 
   private settings: EngineSettings = {
     elo: "max",
     movetimeMs: 800,
     threads: 2,
     hashMb: 128,
+    naturalMode: false,
   };
 
   private editorSnapshot: EditorStateSnapshot | null = null;
@@ -131,6 +138,7 @@ class ChessoApp {
   private mFlipBtn = byId<HTMLButtonElement>("m-btn-flip");
   private mResetBtn = byId<HTMLButtonElement>("m-btn-reset");
   private mMenuBtn = byId<HTMLButtonElement>("m-btn-menu");
+  private mNaturalBtn = byId<HTMLButtonElement>("m-btn-natural");
   private mEloPill = byId<HTMLElement>("m-elo-pill");
   private mEloSlider = byId<HTMLInputElement>("m-elo-slider");
   private mMovetimeSelect = byId<HTMLSelectElement>("m-movetime-select");
@@ -162,6 +170,9 @@ class ChessoApp {
   private statusSub = byId<HTMLElement>("status-sub");
   private rematchBtn = byId<HTMLButtonElement>("btn-rematch");
   private newGameBtn = byId<HTMLButtonElement>("btn-new-game");
+  private naturalBtn = byId<HTMLButtonElement>("btn-natural");
+  private naturalBtnLabel = byId<HTMLElement>("btn-natural-label");
+  private naturalLegend = byId<HTMLElement>("natural-legend");
   private eloPill = byId<HTMLElement>("elo-pill");
   private eloSlider = byId<HTMLInputElement>("elo-slider");
   private movetimeSelect = byId<HTMLSelectElement>("movetime-select");
@@ -197,6 +208,7 @@ class ChessoApp {
     sounds.setEnabled(prefs.sound);
     this.settings.elo = prefs.elo;
     this.settings.movetimeMs = prefs.movetimeMs;
+    this.settings.naturalMode = prefs.naturalMode;
     if (prefs.threads) this.settings.threads = prefs.threads;
 
     this.boardShell.dataset.theme = this.theme;
@@ -342,6 +354,7 @@ class ChessoApp {
       elo: this.settings.elo,
       movetimeMs: this.settings.movetimeMs,
       threads: this.settings.threads,
+      naturalMode: this.settings.naturalMode,
     });
   }
 
@@ -361,6 +374,7 @@ class ChessoApp {
 
   private getEngineLabel(): string {
     const base = this.engineCaps?.name ?? "Stockfish 19";
+    if (this.settings.naturalMode) return `${base} (Natural)`;
     if (this.settings.elo === "max") return `${base} (Max)`;
     return `${base} (${this.settings.elo} Elo)`;
   }
@@ -439,6 +453,9 @@ class ChessoApp {
   private async startMatchFromFen(fen: string, choice: SideChoice, resetEngineHash = true): Promise<void> {
     this.cancelPendingEngine();
     this.promoPicker.cancel();
+    this.consecutiveCasualMoves = 0;
+    this.lastAiDecision = null;
+    delete this.boardShell.dataset.aiTone;
 
     this.sideChoice = choice;
     this.playerColor = this.resolveSide(choice);
@@ -531,6 +548,8 @@ class ChessoApp {
       return;
     }
 
+    this.lastAiDecision = null;
+    delete this.boardShell.dataset.aiTone;
     this.playMoveSound(rec);
     this.syncPlayBoard();
     this.maybeTriggerEngineMove();
@@ -547,7 +566,10 @@ class ChessoApp {
     this.syncPlayBoard();
 
     const posCmd = this.game.getUciPositionCommand();
-    const bestMove = await this.engine.search(posCmd, this.settings.movetimeMs, (info) => {
+    const searchTime = this.settings.naturalMode
+      ? Math.max(450, Math.min(this.settings.movetimeMs, 1400))
+      : this.settings.movetimeMs;
+    const result = await this.engine.search(posCmd, searchTime, (info) => {
       if (myEpoch !== this.searchEpoch) return;
       this.lastSearchInfo = info;
       this.updatePlayerBars();
@@ -557,8 +579,28 @@ class ChessoApp {
 
     this.engineThinking = false;
 
-    if (bestMove) {
-      const rec = this.game.makeUciMove(bestMove);
+    if (this.settings.naturalMode) {
+      const decision = selectNaturalMove(result, {
+        plyCount: this.game.getHistory().length,
+        consecutiveCasual: this.consecutiveCasualMoves,
+      });
+      if (decision) {
+        this.consecutiveCasualMoves =
+          decision.tone === "casual" ? this.consecutiveCasualMoves + 1 : 0;
+        this.lastAiDecision = { tone: decision.tone, tag: decision.tag };
+        const rec = this.game.makeUciMove(decision.move, {
+          aiTone: decision.tone,
+          aiTag: decision.tag,
+        });
+        if (rec) {
+          this.boardShell.dataset.aiTone = decision.tone;
+          this.playMoveSound(rec);
+        }
+      }
+    } else if (result.bestMove) {
+      this.lastAiDecision = null;
+      delete this.boardShell.dataset.aiTone;
+      const rec = this.game.makeUciMove(result.bestMove);
       if (rec) {
         this.playMoveSound(rec);
       }
@@ -658,6 +700,10 @@ class ChessoApp {
     const parts: string[] = [];
     if (this.engineThinking) {
       parts.push(`<span class="thinking-dot"></span>`);
+    } else if (this.settings.naturalMode && this.lastAiDecision) {
+      parts.push(
+        `<span class="ai-tone-pill ${this.lastAiDecision.tone}"><i></i>${this.lastAiDecision.tag}</span>`
+      );
     }
     if (this.lastSearchInfo) {
       parts.push(`d${this.lastSearchInfo.depth}`);
@@ -691,14 +737,16 @@ class ChessoApp {
     for (let i = 0; i < totalPlies; i++) {
       const m = history[i];
       const latestCls = i === totalPlies - 1 ? " latest" : "";
+      const toneCls = m.aiTone ? ` ai-${m.aiTone}` : "";
+      const titleAttr = m.aiTag ? ` title="${m.aiTag}"` : "";
       if (turn === "w") {
-        html += `<span class="move-num">${moveNum}.</span><span class="move-san${latestCls}">${m.san}</span>`;
+        html += `<span class="move-num">${moveNum}.</span><span class="move-san${latestCls}${toneCls}"${titleAttr}>${m.san}</span>`;
         turn = "b";
       } else {
         if (i === 0) {
           html += `<span class="move-num">${moveNum}...</span>`;
         }
-        html += `<span class="move-san${latestCls}">${m.san}</span>`;
+        html += `<span class="move-san${latestCls}${toneCls}"${titleAttr}>${m.san}</span>`;
         turn = "w";
         moveNum++;
       }
@@ -710,21 +758,45 @@ class ChessoApp {
   private syncStrengthUI(): void {
     const eloMax = this.engineCaps?.eloMax ?? 3190;
     const isMax = this.settings.elo === "max";
+    const isNatural = this.settings.naturalMode;
+
+    this.naturalBtn.classList.toggle("active", isNatural);
+    this.naturalBtn.setAttribute("aria-pressed", String(isNatural));
+    this.mNaturalBtn.classList.toggle("active", isNatural);
+    this.mNaturalBtn.setAttribute("aria-pressed", String(isNatural));
+    this.naturalBtnLabel.textContent = isNatural ? "Natural Mode: ON" : "Natural Mode: Off";
+    this.naturalLegend.classList.toggle("hidden", !isNatural);
+
+    this.eloSlider.classList.toggle("dimmed", isNatural);
+    this.mEloSlider.classList.toggle("dimmed", isNatural);
 
     if (isMax) {
       this.eloSlider.value = String(eloMax + 60);
       this.mEloSlider.value = String(eloMax + 60);
-      this.eloPill.textContent = "MAX (~3700+)";
-      this.eloPill.classList.add("max");
-      this.mEloPill.textContent = "MAX (~3700+)";
-      this.mEloPill.classList.add("max");
     } else {
       this.eloSlider.value = String(this.settings.elo);
       this.mEloSlider.value = String(this.settings.elo);
-      this.eloPill.textContent = `${this.settings.elo} Elo`;
+    }
+
+    if (isNatural) {
+      this.eloPill.textContent = "Natural";
       this.eloPill.classList.remove("max");
-      this.mEloPill.textContent = `${this.settings.elo} Elo`;
+      this.eloPill.classList.add("natural");
+      this.mEloPill.textContent = "Natural";
       this.mEloPill.classList.remove("max");
+      this.mEloPill.classList.add("natural");
+    } else if (isMax) {
+      this.eloPill.textContent = "MAX (~3700+)";
+      this.eloPill.classList.remove("natural");
+      this.eloPill.classList.add("max");
+      this.mEloPill.textContent = "MAX (~3700+)";
+      this.mEloPill.classList.remove("natural");
+      this.mEloPill.classList.add("max");
+    } else {
+      this.eloPill.textContent = `${this.settings.elo} Elo`;
+      this.eloPill.classList.remove("max", "natural");
+      this.mEloPill.textContent = `${this.settings.elo} Elo`;
+      this.mEloPill.classList.remove("max", "natural");
     }
 
     const presetBtns = document.querySelectorAll<HTMLButtonElement>(
@@ -733,9 +805,11 @@ class ChessoApp {
     for (const btn of presetBtns) {
       const val = btn.dataset.elo;
       const active =
-        (val === "max" && isMax) ||
-        (!isMax && val !== "max" && Number(val) === this.settings.elo);
+        !isNatural &&
+        ((val === "max" && isMax) ||
+          (!isMax && val !== "max" && Number(val) === this.settings.elo));
       btn.classList.toggle("active", active);
+      btn.classList.toggle("dimmed", isNatural);
     }
 
     this.updatePlayerBars();
@@ -769,6 +843,9 @@ class ChessoApp {
     }
 
     this.game.undo(pliesToUndo);
+    this.consecutiveCasualMoves = 0;
+    this.lastAiDecision = null;
+    delete this.boardShell.dataset.aiTone;
     this.syncPlayBoard();
   }
 
@@ -1075,9 +1152,25 @@ class ChessoApp {
       }
     };
 
+    const toggleNaturalMode = () => {
+      this.settings.naturalMode = !this.settings.naturalMode;
+      this.consecutiveCasualMoves = 0;
+      this.lastAiDecision = null;
+      delete this.boardShell.dataset.aiTone;
+      void commitEngineSettings();
+      this.showToast(
+        this.settings.naturalMode
+          ? "Natural Mode ON — Green = Accurate, Blue = Fast / Low-IQ"
+          : "Natural Mode OFF"
+      );
+    };
+    this.naturalBtn.addEventListener("click", toggleNaturalMode);
+    this.mNaturalBtn.addEventListener("click", toggleNaturalMode);
+
     const onSliderInput = (slider: HTMLInputElement) => {
       const maxElo = this.engineCaps?.eloMax ?? 3190;
       const val = Number(slider.value);
+      this.settings.naturalMode = false;
       this.settings.elo = val > maxElo ? "max" : val;
       this.syncStrengthUI();
     };
@@ -1092,6 +1185,7 @@ class ChessoApp {
       .forEach((btn) => {
         btn.addEventListener("click", () => {
           const raw = btn.dataset.elo;
+          this.settings.naturalMode = false;
           this.settings.elo = raw === "max" ? "max" : Number(raw);
           void commitEngineSettings();
         });

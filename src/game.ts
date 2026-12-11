@@ -3,6 +3,7 @@ import {
   type CgColor,
   type GameStatus,
   type MoveRecord,
+  type MoveTone,
   type PromotionPiece,
   STANDARD_START_FEN,
   oppositeCgColor,
@@ -113,13 +114,21 @@ export class GameManager {
     }
   }
 
-  public makeUciMove(uci: string): MoveRecord | null {
+  public makeUciMove(
+    uci: string,
+    meta?: { aiTone?: MoveTone; aiTag?: string }
+  ): MoveRecord | null {
     const trimmed = uci.trim();
     if (trimmed.length < 4) return null;
     const from = trimmed.slice(0, 2);
     const to = trimmed.slice(2, 4);
     const promo = trimmed.length >= 5 ? (trimmed[4].toLowerCase() as PromotionPiece) : undefined;
-    return this.makeMove(from, to, promo);
+    const rec = this.makeMove(from, to, promo);
+    if (rec && meta) {
+      rec.aiTone = meta.aiTone;
+      rec.aiTag = meta.aiTag;
+    }
+    return rec;
   }
 
   public undo(plies = 1): number {

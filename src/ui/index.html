@@ -127,7 +127,16 @@
           </div>
           <div class="m-strength-card">
             <div class="m-strength-head">
-              <span class="m-strength-label">Stockfish 19</span>
+              <button
+                id="m-btn-natural"
+                class="natural-toggle"
+                type="button"
+                aria-pressed="false"
+                title="Natural human-like mode (still wins): Green = Accurate, Blue = Casual/Low-IQ"
+              >
+                <span class="natural-dot"></span>
+                Natural
+              </button>
               <span id="m-elo-pill" class="elo-pill max">MAX (~3700+)</span>
               <select id="m-movetime-select" class="select-input m-time-select" aria-label="Think time">
                 <option value="250">0.25s</option>
@@ -210,6 +219,22 @@
             <div class="card-header">
               <span class="card-title">Stockfish 19 Strength</span>
               <span id="elo-pill" class="elo-pill max">MAX (~3700+)</span>
+            </div>
+            <div class="natural-row">
+              <button
+                id="btn-natural"
+                class="natural-toggle full"
+                type="button"
+                aria-pressed="false"
+                title="Plays like a human with occasional inaccuracies and low-IQ moves while still winning"
+              >
+                <span class="natural-dot"></span>
+                <span id="btn-natural-label">Natural Mode: Off</span>
+              </button>
+              <div id="natural-legend" class="natural-legend hidden">
+                <span class="legend-item accurate"><i></i>Accurate</span>
+                <span class="legend-item casual"><i></i>Fast / Low-IQ</span>
+              </div>
             </div>
             <input id="elo-slider" type="range" min="1320" max="3250" step="10" value="3250" />
             <div class="preset-row" id="elo-presets">

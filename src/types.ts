@@ -27,6 +27,7 @@ export interface EngineSettings {
   movetimeMs: number;
   threads: number;
   hashMb: number;
+  naturalMode: boolean;
 }
 
 export interface EngineCapabilities {
@@ -50,11 +51,38 @@ export interface EngineLoadProgress {
 export interface SearchInfo {
   depth: number;
   seldepth?: number;
+  multipv?: number;
+  isBound?: boolean;
   scoreCp?: number;
   scoreMate?: number;
   nps?: number;
   nodes?: number;
   pv?: string;
+}
+
+export type MoveTone = "accurate" | "casual";
+
+export interface CandidateMove {
+  multipv: number;
+  move: string;
+  scoreCp?: number;
+  scoreMate?: number;
+  depth: number;
+  pv?: string;
+}
+
+export interface SearchResult {
+  bestMove: string | null;
+  candidates: CandidateMove[];
+  depth: number;
+}
+
+export interface NaturalMoveDecision {
+  move: string;
+  tone: MoveTone;
+  tag: string;
+  cpLoss: number;
+  evalCp: number;
 }
 
 export interface MoveRecord {
@@ -68,6 +96,8 @@ export interface MoveRecord {
   isCheck: boolean;
   isCheckmate: boolean;
   isCastle: boolean;
+  aiTone?: MoveTone;
+  aiTag?: string;
 }
 
 export type GameStateKind =

@@ -86,6 +86,10 @@ describe("GitHub Pages Web App & Stockfish 19 Lite WASM", () => {
     expect(html).toContain("m-play-side-group");
     expect(html).toContain("m-castle-K");
     expect(html).toContain(":not(.hidden)");
+    expect(html).toContain("btn-natural");
+    expect(html).toContain("m-btn-natural");
+    expect(html).toContain("data-ai-tone");
+    expect(html).toContain("ai-tone-pill");
     expect(html).toContain('href="./manifest.json"');
     expect(html).toContain('href="./icon.svg"');
     expect(html).not.toContain('href="/manifest.json"');
@@ -142,5 +146,22 @@ describe("GitHub Pages Web App & Stockfish 19 Lite WASM", () => {
     expect(bestLine).toBeDefined();
     const move = bestLine?.split(/\s+/)[1] ?? "";
     expect(move).toMatch(/^[a-h][1-8][a-h][1-8][qrbn]?$/);
+  });
+
+  test("Stockfish 19 Lite WASM emits MultiPV candidate lines for Natural Mode", async () => {
+    const lines = await runWasmUci(
+      [
+        "uci",
+        "setoption name Hash value 32",
+        "setoption name MultiPV value 4",
+        "isready",
+        "position startpos",
+        "go movetime 350",
+      ],
+      (l) => l.startsWith("bestmove ")
+    );
+
+    expect(lines.some((l) => l.includes(" multipv 1 ") && l.includes(" pv "))).toBe(true);
+    expect(lines.some((l) => l.includes(" multipv 2 ") && l.includes(" pv "))).toBe(true);
   });
 });

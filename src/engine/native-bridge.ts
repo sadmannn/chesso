@@ -1,7 +1,15 @@
-import type { EngineCapabilities, EngineLoadProgress, EngineSettings, SearchInfo } from "../types";
+import type {
+  CandidateMove,
+  EngineCapabilities,
+  EngineLoadProgress,
+  EngineSettings,
+  SearchInfo,
+  SearchResult,
+} from "../types";
 import {
   type EngineAdapter,
   buildOptionCommands,
+  extractCandidatesFromDepths,
   parseUciInfoLine,
   parseUciOptionRange,
 } from "./adapter";
@@ -163,13 +171,14 @@ export class NativeWebViewEngine implements EngineAdapter {
     positionCmd: string,
     movetimeMs: number,
     onInfo?: (info: SearchInfo) => void
-  ): Promise<string | null> {
+  ): Promise<SearchResult> {
     this.stop();
     const myToken = ++this.searchToken;
 
     return new Promise((resolve) => {
       let settled = false;
       let waitingForSync = true;
+      const byDepth = new Map<number, Map<number, CandidateMove>>();
 
       const cleanup = () => {
         this.removeLineListener(onLine);
@@ -183,7 +192,7 @@ export class NativeWebViewEngine implements EngineAdapter {
         settled = true;
         this.send("stop");
         cleanup();
-        resolve(null);
+        resolve({ bestMove: null, candidates: [], depth: 0 });
       };
 
       const onLine = (line: string) => {
@@ -198,14 +207,38 @@ export class NativeWebViewEngine implements EngineAdapter {
         }
         if (line.startsWith("info ")) {
           const parsed = parseUciInfoLine(line);
-          if (parsed) onInfo?.(parsed);
+          if (!parsed) return;
+          if (!parsed.multipv || parsed.multipv === 1) {
+            onInfo?.(parsed);
+          }
+          if (!parsed.isBound && parsed.pv) {
+            const firstMove = parsed.pv.split(/\s+/)[0];
+            if (firstMove) {
+              const mpv = parsed.multipv ?? 1;
+              let depthMap = byDepth.get(parsed.depth);
+              if (!depthMap) {
+                depthMap = new Map();
+                byDepth.set(parsed.depth, depthMap);
+              }
+              depthMap.set(mpv, {
+                multipv: mpv,
+                move: firstMove,
+                scoreCp: parsed.scoreCp,
+                scoreMate: parsed.scoreMate,
+                depth: parsed.depth,
+                pv: parsed.pv,
+              });
+            }
+          }
           return;
         }
         if (line.startsWith("bestmove ")) {
           settled = true;
           cleanup();
-          const best = line.split(/\s+/)[1];
-          resolve(best && best !== "(none)" ? best : null);
+          const rawBest = line.split(/\s+/)[1];
+          const bestMove = rawBest && rawBest !== "(none)" ? rawBest : null;
+          const { candidates, depth } = extractCandidatesFromDepths(byDepth, bestMove);
+          resolve({ bestMove, candidates, depth });
         }
       };
 

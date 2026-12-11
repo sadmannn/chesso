@@ -1,4 +1,11 @@
-import type { EngineCapabilities, EngineLoadProgress, EngineSettings, SearchInfo } from "../types";
+import type {
+  CandidateMove,
+  EngineCapabilities,
+  EngineLoadProgress,
+  EngineSettings,
+  SearchInfo,
+  SearchResult,
+} from "../types";
 
 export interface EngineCallbacks {
   onInfo?: (info: SearchInfo) => void;
@@ -13,7 +20,7 @@ export interface EngineAdapter {
     positionCmd: string,
     movetimeMs: number,
     onInfo?: (info: SearchInfo) => void
-  ): Promise<string | null>;
+  ): Promise<SearchResult>;
   stop(): void;
   dispose(): void;
 }
@@ -32,6 +39,13 @@ export function parseUciInfoLine(line: string): SearchInfo | null {
   const selMatch = /\bseldepth (\d+)/.exec(line);
   if (selMatch) info.seldepth = Number.parseInt(selMatch[1], 10);
 
+  const mpvMatch = /\bmultipv (\d+)/.exec(line);
+  if (mpvMatch) info.multipv = Number.parseInt(mpvMatch[1], 10);
+
+  if (line.includes(" lowerbound") || line.includes(" upperbound")) {
+    info.isBound = true;
+  }
+
   const cpMatch = /\bscore cp (-?\d+)/.exec(line);
   if (cpMatch) info.scoreCp = Number.parseInt(cpMatch[1], 10);
 
@@ -48,6 +62,43 @@ export function parseUciInfoLine(line: string): SearchInfo | null {
   if (pvMatch) info.pv = pvMatch[1].trim();
 
   return info;
+}
+
+export function extractCandidatesFromDepths(
+  byDepth: Map<number, Map<number, CandidateMove>>,
+  bestMove: string | null
+): { candidates: CandidateMove[]; depth: number } {
+  if (byDepth.size === 0) {
+    return { candidates: [], depth: 0 };
+  }
+
+  let maxDepth = 0;
+  for (const d of byDepth.keys()) {
+    if (d > maxDepth) maxDepth = d;
+  }
+
+  let chosenDepth = maxDepth;
+  const topMap = byDepth.get(maxDepth);
+  const prevMap = byDepth.get(maxDepth - 1);
+
+  // If movetime expired mid-depth with only PV #1, use maxDepth-1's full MultiPV list
+  // ONLY when PV #1 still agrees with bestMove (so deeper tactical refutations always win).
+  if (
+    topMap &&
+    topMap.size < 2 &&
+    prevMap &&
+    prevMap.size >= 2 &&
+    bestMove &&
+    prevMap.get(1)?.move === bestMove
+  ) {
+    chosenDepth = maxDepth - 1;
+  }
+
+  const chosenMap = byDepth.get(chosenDepth);
+  if (!chosenMap) return { candidates: [], depth: maxDepth };
+
+  const candidates = Array.from(chosenMap.values()).sort((a, b) => a.multipv - b.multipv);
+  return { candidates, depth: chosenDepth };
 }
 
 export function parseUciOptionRange(
@@ -77,13 +128,20 @@ export function buildOptionCommands(
   const maxHash = caps.mode === "wasm" ? 32 : 512;
   cmds.push(`setoption name Hash value ${Math.max(16, Math.min(maxHash, settings.hashMb))}`);
 
-  if (settings.elo === "max") {
+  if (settings.naturalMode) {
+    cmds.push("setoption name MultiPV value 6");
     cmds.push("setoption name UCI_LimitStrength value false");
     cmds.push("setoption name Skill Level value 20");
   } else {
-    const clampedElo = Math.max(caps.eloMin, Math.min(caps.eloMax, Math.round(settings.elo)));
-    cmds.push("setoption name UCI_LimitStrength value true");
-    cmds.push(`setoption name UCI_Elo value ${clampedElo}`);
+    cmds.push("setoption name MultiPV value 1");
+    if (settings.elo === "max") {
+      cmds.push("setoption name UCI_LimitStrength value false");
+      cmds.push("setoption name Skill Level value 20");
+    } else {
+      const clampedElo = Math.max(caps.eloMin, Math.min(caps.eloMax, Math.round(settings.elo)));
+      cmds.push("setoption name UCI_LimitStrength value true");
+      cmds.push(`setoption name UCI_Elo value ${clampedElo}`);
+    }
   }
 
   return cmds;
